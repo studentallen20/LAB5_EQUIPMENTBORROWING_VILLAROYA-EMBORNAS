@@ -4,23 +4,19 @@ using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using EquipmentBorrowing.Application.Services;
-using EquipmentBorrowing.Domain;
+using EquipmentBorrowing.Desktop.ApiClient;
 
 namespace EquipmentBorrowing.Desktop.ViewModels;
 
 public partial class EquipmentCatalogViewModel : ViewModelBase
 {
-    private readonly GetAllEquipmentService _getAllService;
-    private readonly GetAvailableEquipmentService _getAvailableService;
-    private readonly RegisterEquipmentService _registerService;
-    private readonly UpdateEquipmentService _updateService;
+    private readonly BorrowingApiClient _apiClient;
 
     [ObservableProperty]
-    private ObservableCollection<Equipment> _equipmentList = new();
+    private ObservableCollection<EquipmentDto> _equipmentList = new();
 
     [ObservableProperty]
-    private Equipment? _selectedEquipment;
+    private EquipmentDto? _selectedEquipment;
 
     [ObservableProperty]
     private bool _showAvailableOnly;
@@ -57,16 +53,9 @@ public partial class EquipmentCatalogViewModel : ViewModelBase
     [ObservableProperty]
     private bool _isEditing;
 
-    public EquipmentCatalogViewModel(
-        GetAllEquipmentService getAllService,
-        GetAvailableEquipmentService getAvailableService,
-        RegisterEquipmentService registerService,
-        UpdateEquipmentService updateService)
+    public EquipmentCatalogViewModel(BorrowingApiClient apiClient)
     {
-        _getAllService = getAllService;
-        _getAvailableService = getAvailableService;
-        _registerService = registerService;
-        _updateService = updateService;
+        _apiClient = apiClient;
     }
 
     [RelayCommand]
@@ -76,23 +65,23 @@ public partial class EquipmentCatalogViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            var items = ShowAvailableOnly
-                ? await _getAvailableService.ExecuteAsync()
-                : await _getAllService.ExecuteAsync();
-
-            EquipmentList = new ObservableCollection<Equipment>(items);
-            if (!EquipmentList.Any())
+            var result = await _apiClient.GetEquipmentAsync(ShowAvailableOnly ? true : null);
+            if (result.Success && result.Data != null)
             {
-                StatusMessage = ShowAvailableOnly
-                    ? "No equipment is currently available."
-                    : "No equipment records found in catalog.";
+                EquipmentList = new ObservableCollection<EquipmentDto>(result.Data);
                 IsError = false;
+                if (!EquipmentList.Any())
+                {
+                    StatusMessage = ShowAvailableOnly
+                        ? "No equipment is currently available."
+                        : "No equipment records found in catalog.";
+                }
             }
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Failed to load equipment catalog: {ex.Message}";
+            else
+            {
+                IsError = true;
+                StatusMessage = result.Message;
+            }
         }
         finally
         {
@@ -107,11 +96,11 @@ public partial class EquipmentCatalogViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            var result = await _registerService.ExecuteAsync(NewIdentifier, NewName, NewDescription);
-            if (result.Success)
+            var result = await _apiClient.CreateEquipmentAsync(NewIdentifier, NewName, NewDescription);
+            if (result.Success && result.Data != null)
             {
                 IsError = false;
-                StatusMessage = result.Message;
+                StatusMessage = $"Registered equipment '{result.Data.Name}' ({result.Data.EquipmentCode}).";
                 NewIdentifier = string.Empty;
                 NewName = string.Empty;
                 NewDescription = null;
@@ -120,13 +109,8 @@ public partial class EquipmentCatalogViewModel : ViewModelBase
             else
             {
                 IsError = true;
-                StatusMessage = string.Join(" ", result.Errors.Prepend(result.Message));
+                StatusMessage = result.Message;
             }
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Registration error: {ex.Message}";
         }
         finally
         {
@@ -144,7 +128,7 @@ public partial class EquipmentCatalogViewModel : ViewModelBase
             return;
         }
 
-        EditIdentifier = SelectedEquipment.Identifier;
+        EditIdentifier = SelectedEquipment.EquipmentCode;
         EditName = SelectedEquipment.Name;
         EditDescription = SelectedEquipment.Description;
         IsEditing = true;
@@ -167,29 +151,24 @@ public partial class EquipmentCatalogViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            var result = await _updateService.ExecuteAsync(
+            var result = await _apiClient.UpdateEquipmentAsync(
                 SelectedEquipment.Id,
                 EditIdentifier,
                 EditName,
                 EditDescription);
 
-            if (result.Success)
+            if (result.Success && result.Data != null)
             {
                 IsError = false;
-                StatusMessage = result.Message;
+                StatusMessage = $"Updated equipment '{result.Data.Name}' ({result.Data.EquipmentCode}).";
                 IsEditing = false;
                 await LoadEquipmentAsync();
             }
             else
             {
                 IsError = true;
-                StatusMessage = string.Join(" ", result.Errors.Prepend(result.Message));
+                StatusMessage = result.Message;
             }
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Update failed: {ex.Message}";
         }
         finally
         {

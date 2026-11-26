@@ -1,14 +1,10 @@
 using System;
-using System.IO;
+using System.Net.Http;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
-using EquipmentBorrowing.Application.Interfaces;
-using EquipmentBorrowing.Application.Services;
+using EquipmentBorrowing.Desktop.ApiClient;
 using EquipmentBorrowing.Desktop.ViewModels;
 using EquipmentBorrowing.Desktop.Views;
-using EquipmentBorrowing.Infrastructure.Persistence;
-using EquipmentBorrowing.Infrastructure.Repositories;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -25,47 +21,28 @@ public partial class App : Avalonia.Application
 
     public override async void OnFrameworkInitializationCompleted()
     {
-        // 1. Build application configuration
-        var configBuilder = new ConfigurationBuilder()
+        // 1. Load API Base URL configuration (zero DB/SQL/EF references in Desktop)
+        var configuration = new ConfigurationBuilder()
             .SetBasePath(AppContext.BaseDirectory)
-            .AddJsonFile("appsettings.json", optional: true, reloadOnChange: true);
+            .AddJsonFile("appsettings.json", optional: true, reloadOnChange: true)
+            .Build();
 
-        var configuration = configBuilder.Build();
-
-        var connectionString = Environment.GetEnvironmentVariable("POSTGRES_CONNECTION")
-            ?? configuration.GetConnectionString("DefaultConnection")
-            ?? "Host=localhost;Port=5432;Database=desktop_app_dev;Username=postgres;Password=admin143";
+        var apiBaseUrl = Environment.GetEnvironmentVariable("API_BASE_URL")
+            ?? configuration["ApiSettings:BaseUrl"]
+            ?? "http://localhost:5050";
 
         // 2. Configure Dependency Injection Composition Root
         var services = new ServiceCollection();
 
-        // Database Context (Transient lifetime prevents concurrent multi-thread EF Core collisions during async UI calls)
-        services.AddDbContext<EquipmentBorrowingDbContext>(options =>
+        services.AddSingleton(sp =>
         {
-            options.UseNpgsql(connectionString);
-        }, ServiceLifetime.Transient);
-
-        // Repositories & Unit of Work
-        services.AddTransient<IStudentRepository, EfStudentRepository>();
-        services.AddTransient<IEquipmentRepository, EfEquipmentRepository>();
-        services.AddTransient<IBorrowingRepository, EfBorrowingRepository>();
-        services.AddTransient<IUnitOfWork, EfUnitOfWork>();
-
-        // Application Services (14 use cases)
-        services.AddTransient<GetAllEquipmentService>();
-        services.AddTransient<GetAvailableEquipmentService>();
-        services.AddTransient<BorrowEquipmentService>();
-        services.AddTransient<GetActiveBorrowingsService>();
-        services.AddTransient<ReturnEquipmentService>();
-        services.AddTransient<CheckOutMultipleEquipmentService>();
-        services.AddTransient<GetStudentBorrowingHistoryService>();
-        services.AddTransient<GetEquipmentBorrowingHistoryService>();
-        services.AddTransient<SearchBorrowingsService>();
-        services.AddTransient<RegisterStudentService>();
-        services.AddTransient<UpdateStudentService>();
-        services.AddTransient<ChangeStudentEligibilityService>();
-        services.AddTransient<RegisterEquipmentService>();
-        services.AddTransient<UpdateEquipmentService>();
+            var http = new HttpClient
+            {
+                BaseAddress = new Uri(apiBaseUrl.TrimEnd('/') + "/"),
+                Timeout = TimeSpan.FromSeconds(15)
+            };
+            return new BorrowingApiClient(http);
+        });
 
         // ViewModels
         services.AddTransient<EquipmentCatalogViewModel>();
@@ -85,20 +62,23 @@ public partial class App : Avalonia.Application
                 DataContext = mainWindowViewModel
             };
 
-            // 3. Graceful asynchronous database migration & seeding
-            try
+            // 3. Check API connectivity asynchronously without blocking UI
+            var apiClient = Services.GetRequiredService<BorrowingApiClient>();
+            var health = await apiClient.CheckHealthAsync();
+            if (health.Success)
             {
-                using var scope = Services.CreateScope();
-                var dbContext = scope.ServiceProvider.GetRequiredService<EquipmentBorrowingDbContext>();
-                await DatabaseInitializer.InitializeAsync(dbContext);
-                mainWindowViewModel.UpdateDatabaseStatus(true, "PostgreSQL Database Online (equipment_borrowing)");
+                mainWindowViewModel.UpdateDatabaseStatus(true, $"API Online ({apiBaseUrl})");
             }
-            catch (Exception ex)
+            else if (health.IsConnectionError)
             {
-                mainWindowViewModel.UpdateDatabaseStatus(false, $"Database Offline / Authentication needed: {ex.Message}");
+                mainWindowViewModel.UpdateDatabaseStatus(false, $"API Unreachable (No HTTP Response) at {apiBaseUrl}");
+            }
+            else
+            {
+                mainWindowViewModel.UpdateDatabaseStatus(false, $"API Error ({health.StatusCode}): {health.Message}");
             }
 
-            // Initial load of equipment catalog
+            // Initial load of equipment catalog via HTTP
             await mainWindowViewModel.EquipmentCatalogViewModel.LoadEquipmentAsync();
         }
 

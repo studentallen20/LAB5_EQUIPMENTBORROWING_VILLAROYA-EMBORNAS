@@ -4,21 +4,19 @@ using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using EquipmentBorrowing.Application.Models;
-using EquipmentBorrowing.Application.Services;
+using EquipmentBorrowing.Desktop.ApiClient;
 
 namespace EquipmentBorrowing.Desktop.ViewModels;
 
 public partial class ActiveBorrowingsViewModel : ViewModelBase
 {
-    private readonly GetActiveBorrowingsService _getActiveService;
-    private readonly ReturnEquipmentService _returnService;
+    private readonly BorrowingApiClient _apiClient;
 
     [ObservableProperty]
-    private ObservableCollection<BorrowingDetailDto> _activeBorrowings = new();
+    private ObservableCollection<BorrowingDto> _activeBorrowings = new();
 
     [ObservableProperty]
-    private BorrowingDetailDto? _selectedBorrowing;
+    private BorrowingDto? _selectedBorrowing;
 
     [ObservableProperty]
     private bool _isLoading;
@@ -29,12 +27,9 @@ public partial class ActiveBorrowingsViewModel : ViewModelBase
     [ObservableProperty]
     private bool _isError;
 
-    public ActiveBorrowingsViewModel(
-        GetActiveBorrowingsService getActiveService,
-        ReturnEquipmentService returnService)
+    public ActiveBorrowingsViewModel(BorrowingApiClient apiClient)
     {
-        _getActiveService = getActiveService;
-        _returnService = returnService;
+        _apiClient = apiClient;
     }
 
     [RelayCommand]
@@ -44,19 +39,21 @@ public partial class ActiveBorrowingsViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            var items = await _getActiveService.ExecuteAsync();
-            ActiveBorrowings = new ObservableCollection<BorrowingDetailDto>(items);
-
-            if (!ActiveBorrowings.Any())
+            var result = await _apiClient.GetBorrowingsAsync(status: "Active");
+            if (result.Success && result.Data != null)
             {
-                StatusMessage = "No active borrowings recorded. All equipment items are accounted for.";
+                ActiveBorrowings = new ObservableCollection<BorrowingDto>(result.Data);
                 IsError = false;
+                if (!ActiveBorrowings.Any())
+                {
+                    StatusMessage = "No active borrowings recorded. All equipment items are accounted for.";
+                }
             }
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Failed to load active borrowings: {ex.Message}";
+            else
+            {
+                IsError = true;
+                StatusMessage = result.Message;
+            }
         }
         finally
         {
@@ -78,23 +75,22 @@ public partial class ActiveBorrowingsViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            var result = await _returnService.ExecuteAsync(SelectedBorrowing.Id);
-            if (result.Success)
+            var result = await _apiClient.ReturnBorrowingAsync(SelectedBorrowing.Id);
+            if (result.Success && result.Data != null)
             {
                 IsError = false;
-                StatusMessage = result.Message;
+                StatusMessage = $"Returned '{result.Data.EquipmentName}' ({result.Data.EquipmentCode}) on {result.Data.ActualReturnDate}.";
                 await LoadActiveBorrowingsAsync();
             }
             else
             {
                 IsError = true;
                 StatusMessage = result.Message;
+                if (result.StatusCode == 404 || result.StatusCode == 409)
+                {
+                    await LoadActiveBorrowingsAsync();
+                }
             }
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Return failed: {ex.Message}";
         }
         finally
         {

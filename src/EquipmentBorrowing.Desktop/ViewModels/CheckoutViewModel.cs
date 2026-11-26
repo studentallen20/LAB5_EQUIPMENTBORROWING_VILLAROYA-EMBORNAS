@@ -4,20 +4,18 @@ using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using EquipmentBorrowing.Application.Interfaces;
-using EquipmentBorrowing.Application.Services;
-using EquipmentBorrowing.Domain;
+using EquipmentBorrowing.Desktop.ApiClient;
 
 namespace EquipmentBorrowing.Desktop.ViewModels;
 
 public partial class EquipmentSelectionItem : ObservableObject
 {
-    public Equipment Equipment { get; }
+    public EquipmentDto Equipment { get; }
 
     [ObservableProperty]
     private bool _isSelected;
 
-    public EquipmentSelectionItem(Equipment equipment, bool isSelected = false)
+    public EquipmentSelectionItem(EquipmentDto equipment, bool isSelected = false)
     {
         Equipment = equipment;
         _isSelected = isSelected;
@@ -26,17 +24,13 @@ public partial class EquipmentSelectionItem : ObservableObject
 
 public partial class CheckoutViewModel : ViewModelBase
 {
-    private readonly IStudentRepository _studentRepo;
-    private readonly IEquipmentRepository _equipmentRepo;
-    private readonly IBorrowingRepository _borrowingRepo;
-    private readonly BorrowEquipmentService _singleBorrowService;
-    private readonly CheckOutMultipleEquipmentService _multiBorrowService;
+    private readonly BorrowingApiClient _apiClient;
 
     [ObservableProperty]
-    private ObservableCollection<Student> _students = new();
+    private ObservableCollection<StudentDto> _students = new();
 
     [ObservableProperty]
-    private Student? _selectedStudent;
+    private StudentDto? _selectedStudent;
 
     [ObservableProperty]
     private ObservableCollection<EquipmentSelectionItem> _availableEquipment = new();
@@ -59,18 +53,9 @@ public partial class CheckoutViewModel : ViewModelBase
     [ObservableProperty]
     private string _studentLoanInfo = string.Empty;
 
-    public CheckoutViewModel(
-        IStudentRepository studentRepo,
-        IEquipmentRepository equipmentRepo,
-        IBorrowingRepository borrowingRepo,
-        BorrowEquipmentService singleBorrowService,
-        CheckOutMultipleEquipmentService multiBorrowService)
+    public CheckoutViewModel(BorrowingApiClient apiClient)
     {
-        _studentRepo = studentRepo;
-        _equipmentRepo = equipmentRepo;
-        _borrowingRepo = borrowingRepo;
-        _singleBorrowService = singleBorrowService;
-        _multiBorrowService = multiBorrowService;
+        _apiClient = apiClient;
     }
 
     [RelayCommand]
@@ -80,22 +65,30 @@ public partial class CheckoutViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            var allStudents = await _studentRepo.GetAllAsync();
-            Students = new ObservableCollection<Student>(allStudents);
+            var studentsResult = await _apiClient.GetStudentsAsync();
+            if (!studentsResult.Success)
+            {
+                IsError = true;
+                StatusMessage = studentsResult.Message;
+                return;
+            }
+            Students = new ObservableCollection<StudentDto>(studentsResult.Data ?? new());
 
-            var availableEq = await _equipmentRepo.GetAvailableAsync();
+            var eqResult = await _apiClient.GetEquipmentAsync(available: true);
+            if (!eqResult.Success)
+            {
+                IsError = true;
+                StatusMessage = eqResult.Message;
+                return;
+            }
             AvailableEquipment = new ObservableCollection<EquipmentSelectionItem>(
-                availableEq.Select(e => new EquipmentSelectionItem(e)));
+                (eqResult.Data ?? new()).Select(e => new EquipmentSelectionItem(e)));
 
+            IsError = false;
             if (SelectedStudent != null)
             {
                 await UpdateStudentLoanInfoAsync(SelectedStudent.Id);
             }
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Failed to load checkout options: {ex.Message}";
         }
         finally
         {
@@ -125,27 +118,27 @@ public partial class CheckoutViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            var result = await _singleBorrowService.ExecuteAsync(
+            string dueDateStr = ExpectedReturnDate.Date.ToString("yyyy-MM-dd");
+            var result = await _apiClient.CreateBorrowingAsync(
                 SelectedStudent.Id,
                 selectedItems[0].Equipment.Id,
-                ExpectedReturnDate.UtcDateTime);
+                dueDateStr);
 
-            if (result.Success)
+            if (result.Success && result.Data != null)
             {
                 IsError = false;
-                StatusMessage = result.Message;
+                StatusMessage = $"Checked out '{result.Data.EquipmentName}' to {result.Data.StudentName} (Due {result.Data.ExpectedReturnDate}).";
                 await LoadFormDataAsync();
             }
             else
             {
                 IsError = true;
                 StatusMessage = result.Message;
+                if (result.StatusCode == 404 || result.StatusCode == 409)
+                {
+                    await LoadFormDataAsync();
+                }
             }
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Checkout error: {ex.Message}";
         }
         finally
         {
@@ -176,28 +169,29 @@ public partial class CheckoutViewModel : ViewModelBase
         try
         {
             var eqIds = selectedItems.Select(x => x.Equipment.Id).ToList();
-            var result = await _multiBorrowService.ExecuteAsync(
+            string dueDateStr = ExpectedReturnDate.Date.ToString("yyyy-MM-dd");
+
+            var result = await _apiClient.MultiItemCheckoutAsync(
                 SelectedStudent.Id,
                 eqIds,
-                ExpectedReturnDate.UtcDateTime,
-                simulateFailureAfterWrites: SimulateTransactionFailure);
+                dueDateStr,
+                simulateFault: SimulateTransactionFailure);
 
-            if (result.Success)
+            if (result.Success && result.Data != null)
             {
                 IsError = false;
-                StatusMessage = result.Message;
+                StatusMessage = $"Successfully checked out {result.Data.Borrowings.Count} items to {SelectedStudent.FullName} (Due {dueDateStr}).";
                 await LoadFormDataAsync();
             }
             else
             {
                 IsError = true;
-                StatusMessage = string.Join(" | ", result.Errors.Prepend(result.Message));
+                StatusMessage = result.Message;
+                if (result.StatusCode == 404 || result.StatusCode == 409)
+                {
+                    await LoadFormDataAsync();
+                }
             }
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Transaction failure: {ex.Message}";
         }
         finally
         {
@@ -205,7 +199,7 @@ public partial class CheckoutViewModel : ViewModelBase
         }
     }
 
-    partial void OnSelectedStudentChanged(Student? value)
+    partial void OnSelectedStudentChanged(StudentDto? value)
     {
         if (value != null)
         {
@@ -221,12 +215,13 @@ public partial class CheckoutViewModel : ViewModelBase
     {
         try
         {
-            int active = await _borrowingRepo.GetActiveBorrowingCountAsync(studentId);
-            var student = await _studentRepo.GetByIdAsync(studentId);
-            if (student != null)
+            var historyResult = await _apiClient.GetStudentBorrowingsAsync(studentId);
+            var studentResult = await _apiClient.GetStudentAsync(studentId);
+            if (historyResult.Success && studentResult.Success && studentResult.Data != null)
             {
-                string eligibility = student.IsEligibleToBorrow ? "Eligible" : "RESTRICTED";
-                StudentLoanInfo = $"Status: {eligibility} | Active Loans: {active} of {student.MaxBorrowLimit} max allowed";
+                int active = historyResult.Data?.Count(b => b.IsActive) ?? 0;
+                var student = studentResult.Data;
+                StudentLoanInfo = $"Status: {student.EligibilityStatus} | Active Loans: {active} of {student.MaxBorrowLimit} max allowed";
             }
         }
         catch

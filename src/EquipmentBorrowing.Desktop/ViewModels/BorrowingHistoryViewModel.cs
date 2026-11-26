@@ -4,20 +4,13 @@ using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using EquipmentBorrowing.Application.Interfaces;
-using EquipmentBorrowing.Application.Models;
-using EquipmentBorrowing.Application.Services;
-using EquipmentBorrowing.Domain;
+using EquipmentBorrowing.Desktop.ApiClient;
 
 namespace EquipmentBorrowing.Desktop.ViewModels;
 
 public partial class BorrowingHistoryViewModel : ViewModelBase
 {
-    private readonly SearchBorrowingsService _searchService;
-    private readonly GetStudentBorrowingHistoryService _studentHistoryService;
-    private readonly GetEquipmentBorrowingHistoryService _equipmentHistoryService;
-    private readonly IStudentRepository _studentRepo;
-    private readonly IEquipmentRepository _equipmentRepo;
+    private readonly BorrowingApiClient _apiClient;
 
     // Search & Filter (UC-09)
     [ObservableProperty]
@@ -33,27 +26,27 @@ public partial class BorrowingHistoryViewModel : ViewModelBase
     private bool _sortAscending = false;
 
     [ObservableProperty]
-    private ObservableCollection<BorrowingDetailDto> _searchResults = new();
+    private ObservableCollection<BorrowingDto> _searchResults = new();
 
     // Student History (UC-07)
     [ObservableProperty]
-    private ObservableCollection<Student> _studentsList = new();
+    private ObservableCollection<StudentDto> _studentsList = new();
 
     [ObservableProperty]
-    private Student? _selectedHistoryStudent;
+    private StudentDto? _selectedHistoryStudent;
 
     [ObservableProperty]
-    private ObservableCollection<BorrowingDetailDto> _studentHistoryList = new();
+    private ObservableCollection<BorrowingDto> _studentHistoryList = new();
 
     // Equipment History (UC-08)
     [ObservableProperty]
-    private ObservableCollection<Equipment> _equipmentList = new();
+    private ObservableCollection<EquipmentDto> _equipmentList = new();
 
     [ObservableProperty]
-    private Equipment? _selectedHistoryEquipment;
+    private EquipmentDto? _selectedHistoryEquipment;
 
     [ObservableProperty]
-    private ObservableCollection<BorrowingDetailDto> _equipmentHistoryList = new();
+    private ObservableCollection<BorrowingDto> _equipmentHistoryList = new();
 
     [ObservableProperty]
     private bool _isLoading;
@@ -64,18 +57,9 @@ public partial class BorrowingHistoryViewModel : ViewModelBase
     [ObservableProperty]
     private bool _isError;
 
-    public BorrowingHistoryViewModel(
-        SearchBorrowingsService searchService,
-        GetStudentBorrowingHistoryService studentHistoryService,
-        GetEquipmentBorrowingHistoryService equipmentHistoryService,
-        IStudentRepository studentRepo,
-        IEquipmentRepository equipmentRepo)
+    public BorrowingHistoryViewModel(BorrowingApiClient apiClient)
     {
-        _searchService = searchService;
-        _studentHistoryService = studentHistoryService;
-        _equipmentHistoryService = equipmentHistoryService;
-        _studentRepo = studentRepo;
-        _equipmentRepo = equipmentRepo;
+        _apiClient = apiClient;
     }
 
     [RelayCommand]
@@ -85,18 +69,15 @@ public partial class BorrowingHistoryViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            var students = await _studentRepo.GetAllAsync();
-            StudentsList = new ObservableCollection<Student>(students);
+            var studentsResult = await _apiClient.GetStudentsAsync();
+            if (studentsResult.Success && studentsResult.Data != null)
+                StudentsList = new ObservableCollection<StudentDto>(studentsResult.Data);
 
-            var equipment = await _equipmentRepo.GetAllAsync();
-            EquipmentList = new ObservableCollection<Equipment>(equipment);
+            var eqResult = await _apiClient.GetEquipmentAsync();
+            if (eqResult.Success && eqResult.Data != null)
+                EquipmentList = new ObservableCollection<EquipmentDto>(eqResult.Data);
 
             await ExecuteSearchAsync();
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Failed to initialize history: {ex.Message}";
         }
         finally
         {
@@ -111,26 +92,29 @@ public partial class BorrowingHistoryViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            BorrowingStatus? status = StatusFilter switch
-            {
-                "Active" => BorrowingStatus.Active,
-                "Returned" => BorrowingStatus.Returned,
-                _ => null
-            };
+            string apiSort = SortField == "DueDate" ? "expectedReturnDate" : "borrowedDate";
+            string apiDir = SortAscending ? "asc" : "desc";
 
-            var items = await _searchService.ExecuteAsync(SearchQuery, status, SortField, SortAscending);
-            SearchResults = new ObservableCollection<BorrowingDetailDto>(items);
+            var result = await _apiClient.GetBorrowingsAsync(
+                SearchQuery,
+                StatusFilter,
+                apiSort,
+                apiDir);
 
-            if (!SearchResults.Any())
+            if (result.Success && result.Data != null)
             {
-                StatusMessage = "No borrowing records match your criteria.";
+                SearchResults = new ObservableCollection<BorrowingDto>(result.Data);
                 IsError = false;
+                if (!SearchResults.Any())
+                {
+                    StatusMessage = "No borrowing records match your criteria.";
+                }
             }
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Search error: {ex.Message}";
+            else
+            {
+                IsError = true;
+                StatusMessage = result.Message;
+            }
         }
         finally
         {
@@ -161,14 +145,14 @@ public partial class BorrowingHistoryViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            var result = await _studentHistoryService.ExecuteAsync(SelectedHistoryStudent.Id);
+            var result = await _apiClient.GetStudentBorrowingsAsync(SelectedHistoryStudent.Id);
             if (result.Success && result.Data != null)
             {
-                StudentHistoryList = new ObservableCollection<BorrowingDetailDto>(result.Data);
+                StudentHistoryList = new ObservableCollection<BorrowingDto>(result.Data);
+                IsError = false;
                 if (!StudentHistoryList.Any())
                 {
-                    StatusMessage = $"No borrowing records found for {SelectedHistoryStudent.Name}.";
-                    IsError = false;
+                    StatusMessage = $"No borrowing records found for {SelectedHistoryStudent.FullName}.";
                 }
             }
             else
@@ -176,11 +160,6 @@ public partial class BorrowingHistoryViewModel : ViewModelBase
                 IsError = true;
                 StatusMessage = result.Message;
             }
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Error loading student history: {ex.Message}";
         }
         finally
         {
@@ -201,14 +180,14 @@ public partial class BorrowingHistoryViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            var result = await _equipmentHistoryService.ExecuteAsync(SelectedHistoryEquipment.Id);
+            var result = await _apiClient.GetEquipmentBorrowingsAsync(SelectedHistoryEquipment.Id);
             if (result.Success && result.Data != null)
             {
-                EquipmentHistoryList = new ObservableCollection<BorrowingDetailDto>(result.Data);
+                EquipmentHistoryList = new ObservableCollection<BorrowingDto>(result.Data);
+                IsError = false;
                 if (!EquipmentHistoryList.Any())
                 {
                     StatusMessage = $"No borrowing history found for {SelectedHistoryEquipment.Name}.";
-                    IsError = false;
                 }
             }
             else
@@ -217,23 +196,18 @@ public partial class BorrowingHistoryViewModel : ViewModelBase
                 StatusMessage = result.Message;
             }
         }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Error loading equipment history: {ex.Message}";
-        }
         finally
         {
             IsLoading = false;
         }
     }
 
-    partial void OnSelectedHistoryStudentChanged(Student? value)
+    partial void OnSelectedHistoryStudentChanged(StudentDto? value)
     {
         _ = LoadStudentHistoryAsync();
     }
 
-    partial void OnSelectedHistoryEquipmentChanged(Equipment? value)
+    partial void OnSelectedHistoryEquipmentChanged(EquipmentDto? value)
     {
         _ = LoadEquipmentHistoryAsync();
     }
