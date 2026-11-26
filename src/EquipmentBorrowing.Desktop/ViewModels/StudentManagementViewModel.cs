@@ -4,24 +4,19 @@ using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using EquipmentBorrowing.Application.Interfaces;
-using EquipmentBorrowing.Application.Services;
-using EquipmentBorrowing.Domain;
+using EquipmentBorrowing.Desktop.ApiClient;
 
 namespace EquipmentBorrowing.Desktop.ViewModels;
 
 public partial class StudentManagementViewModel : ViewModelBase
 {
-    private readonly IStudentRepository _studentRepo;
-    private readonly RegisterStudentService _registerService;
-    private readonly UpdateStudentService _updateService;
-    private readonly ChangeStudentEligibilityService _eligibilityService;
+    private readonly BorrowingApiClient _apiClient;
 
     [ObservableProperty]
-    private ObservableCollection<Student> _studentsList = new();
+    private ObservableCollection<StudentDto> _studentsList = new();
 
     [ObservableProperty]
-    private Student? _selectedStudent;
+    private StudentDto? _selectedStudent;
 
     [ObservableProperty]
     private string _searchQuery = string.Empty;
@@ -58,16 +53,9 @@ public partial class StudentManagementViewModel : ViewModelBase
     [ObservableProperty]
     private bool _isError;
 
-    public StudentManagementViewModel(
-        IStudentRepository studentRepo,
-        RegisterStudentService registerService,
-        UpdateStudentService updateService,
-        ChangeStudentEligibilityService eligibilityService)
+    public StudentManagementViewModel(BorrowingApiClient apiClient)
     {
-        _studentRepo = studentRepo;
-        _registerService = registerService;
-        _updateService = updateService;
-        _eligibilityService = eligibilityService;
+        _apiClient = apiClient;
     }
 
     [RelayCommand]
@@ -77,26 +65,21 @@ public partial class StudentManagementViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            var students = await _studentRepo.GetAllAsync();
-            if (!string.IsNullOrWhiteSpace(SearchQuery))
+            var result = await _apiClient.GetStudentsAsync(SearchQuery);
+            if (result.Success && result.Data != null)
             {
-                string q = SearchQuery.Trim().ToLower();
-                students = students
-                    .Where(s => s.Name.ToLower().Contains(q) || s.StudentNumber.ToLower().Contains(q))
-                    .ToList();
-            }
-
-            StudentsList = new ObservableCollection<Student>(students);
-            if (!StudentsList.Any())
-            {
-                StatusMessage = "No student records found.";
+                StudentsList = new ObservableCollection<StudentDto>(result.Data);
                 IsError = false;
+                if (!StudentsList.Any())
+                {
+                    StatusMessage = "No student records found.";
+                }
             }
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Failed to load students: {ex.Message}";
+            else
+            {
+                IsError = true;
+                StatusMessage = result.Message;
+            }
         }
         finally
         {
@@ -111,11 +94,11 @@ public partial class StudentManagementViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            var result = await _registerService.ExecuteAsync(NewStudentNumber, NewName, NewContactInfo);
-            if (result.Success)
+            var result = await _apiClient.CreateStudentAsync(NewStudentNumber, NewName, NewContactInfo);
+            if (result.Success && result.Data != null)
             {
                 IsError = false;
-                StatusMessage = result.Message;
+                StatusMessage = $"Registered student '{result.Data.FullName}' ({result.Data.StudentNumber}).";
                 NewStudentNumber = string.Empty;
                 NewName = string.Empty;
                 NewContactInfo = null;
@@ -124,13 +107,8 @@ public partial class StudentManagementViewModel : ViewModelBase
             else
             {
                 IsError = true;
-                StatusMessage = string.Join(" ", result.Errors.Prepend(result.Message));
+                StatusMessage = result.Message;
             }
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Registration error: {ex.Message}";
         }
         finally
         {
@@ -149,8 +127,8 @@ public partial class StudentManagementViewModel : ViewModelBase
         }
 
         EditStudentNumber = SelectedStudent.StudentNumber;
-        EditName = SelectedStudent.Name;
-        EditContactInfo = SelectedStudent.ContactInfo;
+        EditName = SelectedStudent.FullName;
+        EditContactInfo = SelectedStudent.Contact;
         IsEditing = true;
         StatusMessage = null;
     }
@@ -171,29 +149,24 @@ public partial class StudentManagementViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            var result = await _updateService.ExecuteAsync(
+            var result = await _apiClient.UpdateStudentAsync(
                 SelectedStudent.Id,
                 EditStudentNumber,
                 EditName,
                 EditContactInfo);
 
-            if (result.Success)
+            if (result.Success && result.Data != null)
             {
                 IsError = false;
-                StatusMessage = result.Message;
+                StatusMessage = $"Updated student '{result.Data.FullName}' ({result.Data.StudentNumber}).";
                 IsEditing = false;
                 await LoadStudentsAsync();
             }
             else
             {
                 IsError = true;
-                StatusMessage = string.Join(" ", result.Errors.Prepend(result.Message));
+                StatusMessage = result.Message;
             }
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Update failed: {ex.Message}";
         }
         finally
         {
@@ -215,14 +188,12 @@ public partial class StudentManagementViewModel : ViewModelBase
         StatusMessage = null;
         try
         {
-            // Toggle to opposite of current eligibility
-            bool newStatus = !SelectedStudent.IsEligibleToBorrow;
-            var result = await _eligibilityService.ExecuteAsync(SelectedStudent.Id, newStatus);
-
-            if (result.Success)
+            bool newStatus = !SelectedStudent.IsEligible;
+            var result = await _apiClient.ChangeEligibilityAsync(SelectedStudent.Id, newStatus);
+            if (result.Success && result.Data != null)
             {
                 IsError = false;
-                StatusMessage = result.Message;
+                StatusMessage = $"Student '{result.Data.FullName}' is now {result.Data.EligibilityStatus}.";
                 await LoadStudentsAsync();
             }
             else
@@ -230,11 +201,6 @@ public partial class StudentManagementViewModel : ViewModelBase
                 IsError = true;
                 StatusMessage = result.Message;
             }
-        }
-        catch (Exception ex)
-        {
-            IsError = true;
-            StatusMessage = $"Eligibility update error: {ex.Message}";
         }
         finally
         {
