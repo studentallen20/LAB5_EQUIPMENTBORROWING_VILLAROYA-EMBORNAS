@@ -7,7 +7,7 @@
         x:Class="EquipmentBorrowing.Desktop.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Icon="/Assets/avalonia-logo.ico"
-        Title="Campus Equipment Borrowing System — Laboratory Activity 4 (PostgreSQL)"
+        Title="Campus Equipment Borrowing System — Laboratory Activity 5 (PostgreSQL)"
         Width="1240" Height="820"
         MinWidth="960" MinHeight="640"
         WindowStartupLocation="CenterScreen">
@@ -23,7 +23,7 @@
                     </Border>
                     <StackPanel VerticalAlignment="Center">
                         <TextBlock Text="Campus Equipment Borrowing System" FontWeight="Bold" FontSize="16" Foreground="#F8FAFC" />
-                        <TextBlock Text="Lab 4: Advanced Workflows &amp; PostgreSQL Integration" FontSize="11" Foreground="#94A3B8" />
+                        <TextBlock Text="Lab 5: Advanced Workflows &amp; PostgreSQL Integration" FontSize="11" Foreground="#94A3B8" />
                     </StackPanel>
                 </StackPanel>
 
